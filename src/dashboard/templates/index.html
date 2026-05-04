@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cryptopoly-bot</title>
+<style>
+  :root {
+    --bg: #0e0f13; --panel: #16181f; --line: #232634;
+    --text: #d8dde6; --muted: #8a93a6; --accent: #4cc38a;
+    --warn: #e6b450; --bad: #e36b6b; --good: #4cc38a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
+  }
+  h1 { font-size: 14px; margin: 0; letter-spacing: .5px; }
+  .pill {
+    padding: 2px 8px; border-radius: 10px; background: var(--panel);
+    border: 1px solid var(--line); font-size: 11px;
+  }
+  .pill.on { color: var(--good); border-color: #234731; }
+  .pill.off { color: var(--bad); border-color: #4a2424; }
+  main {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; padding: 10px 12px;
+  }
+  .card h2 {
+    font-size: 11px; color: var(--muted); margin: 0 0 8px;
+    text-transform: uppercase; letter-spacing: 1px;
+  }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; }
+  .kv .k { color: var(--muted); }
+  .kv .v.good { color: var(--good); }
+  .kv .v.bad  { color: var(--bad);  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td {
+    text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { max-height: 280px; overflow: auto; }
+  .span-2 { grid-column: span 2; }
+  .tag { padding: 1px 6px; border-radius: 3px; font-size: 11px; }
+  .tag.up   { background: #1d3a2a; color: var(--good); }
+  .tag.down { background: #3a1d1d; color: var(--bad);  }
+  .tag.won  { background: #1d3a2a; color: var(--good); }
+  .tag.lost { background: #3a1d1d; color: var(--bad);  }
+  .tag.pending { background: #2a2820; color: var(--warn); }
+  pre { margin: 0; font-size: 11px; color: var(--muted);
+        max-height: 180px; overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>cryptopoly-bot</h1>
+  <span class="pill" id="mode-pill">mode: …</span>
+  <span class="pill" id="strategy-pill">strategy: …</span>
+  <span class="pill" id="binance-pill">binance: …</span>
+  <span class="pill" id="chainlink-pill">chainlink: …</span>
+  <span class="pill" id="polymarket-pill">polymarket: …</span>
+  <span class="pill" id="time-pill" style="margin-left:auto"></span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Portfolio</h2>
+    <div class="kv" id="portfolio-kv"></div>
+  </section>
+
+  <section class="card">
+    <h2>Last C++ decision</h2>
+    <pre id="last-decision">—</pre>
+  </section>
+
+  <section class="card span-2">
+    <h2>Active markets</h2>
+    <div class="scroll">
+      <table id="markets-table">
+        <thead><tr>
+          <th>asset</th><th>slug</th><th class="num">T-rem</th>
+          <th class="num">ref price</th>
+          <th class="num">ask UP</th><th class="num">ask DOWN</th>
+          <th class="num">spread UP</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card span-2">
+    <h2>Recent trades</h2>
+    <div class="scroll">
+      <table id="trades-table">
+        <thead><tr>
+          <th>#</th><th>when</th><th>asset</th><th>side</th>
+          <th class="num">entry</th><th class="num">size</th>
+          <th class="num">PnL</th><th>outcome</th><th>reason</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const fmt = (x, n=2) => (x === null || x === undefined || isNaN(x)) ? "—" : Number(x).toFixed(n);
+  const fmtTime = (ts) => {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString();
+  };
+
+  function renderPortfolio(p) {
+    if (!p) return;
+    $("mode-pill").textContent = "mode: " + (p.mode || "?");
+    const rows = [
+      ["balance",         "$" + fmt(p.balance)],
+      ["initial",         "$" + fmt(p.initial_balance)],
+      ["total PnL",       (p.total_pnl >= 0 ? "+" : "") + fmt(p.total_pnl), p.total_pnl >= 0 ? "good" : "bad"],
+      ["daily PnL",       (p.daily_pnl >= 0 ? "+" : "") + fmt(p.daily_pnl), p.daily_pnl >= 0 ? "good" : "bad"],
+      ["wins / losses",   (p.wins||0) + " / " + (p.losses||0)],
+      ["win rate",        fmt(p.win_rate_pct, 1) + "%"],
+      ["open positions",  String(p.open_positions || 0)],
+      ["capital at risk", "$" + fmt(p.capital_at_risk)],
+    ];
+    $("portfolio-kv").innerHTML = rows.map(r =>
+      `<div class="k">${r[0]}</div><div class="v${r[2]?' '+r[2]:''}">${r[1]}</div>`
+    ).join("");
+  }
+
+  function renderFeeds(f) {
+    for (const k of ["binance", "chainlink", "polymarket"]) {
+      const e = $(k + "-pill");
+      const on = !!f?.[k];
+      e.textContent = k + ": " + (on ? "ok" : "down");
+      e.classList.toggle("on", on);
+      e.classList.toggle("off", !on);
+    }
+  }
+
+  function renderStrategy(alive) {
+    const e = $("strategy-pill");
+    e.textContent = "strategy: " + (alive ? "alive" : "down");
+    e.classList.toggle("on",  !!alive);
+    e.classList.toggle("off", !alive);
+  }
+
+  function renderMarkets(ms) {
+    const tb = $("markets-table").querySelector("tbody");
+    tb.innerHTML = (ms || []).map(m => `
+      <tr>
+        <td>${m.asset || ""}</td>
+        <td>${m.slug || ""}</td>
+        <td class="num">${fmt(m.time_remaining_sec, 0)}s</td>
+        <td class="num">$${fmt(m.reference_price)}</td>
+        <td class="num">${fmt(m.best_ask_up, 4)}</td>
+        <td class="num">${fmt(m.best_ask_down, 4)}</td>
+        <td class="num">${fmt(m.spread_up, 4)}</td>
+      </tr>`).join("");
+  }
+
+  function renderTrades(rows) {
+    const tb = $("trades-table").querySelector("tbody");
+    tb.innerHTML = (rows || []).slice(0, 50).map(t => {
+      const pnlCls = t.outcome === "won" ? "good" :
+                     t.outcome === "lost" ? "bad" : "";
+      return `
+        <tr>
+          <td>${t.id ?? ""}</td>
+          <td>${fmtTime(t.timestamp)}</td>
+          <td>${t.asset || ""}</td>
+          <td><span class="tag ${(t.side||'').toLowerCase()}">${t.side||""}</span></td>
+          <td class="num">${fmt(t.entry_price, 4)}</td>
+          <td class="num">$${fmt(t.size_usd)}</td>
+          <td class="num ${pnlCls}">${fmt(t.pnl)}</td>
+          <td><span class="tag ${t.outcome||'pending'}">${t.outcome||"pending"}</span></td>
+          <td title="${t.reason||''}">${(t.reason||"").slice(0,40)}</td>
+        </tr>`;
+    }).join("");
+  }
+
+  function renderDecision(d) {
+    if (!d || !d.kind) { $("last-decision").textContent = "—"; return; }
+    $("last-decision").textContent = JSON.stringify(d, null, 2);
+  }
+
+  function applySnapshot(s) {
+    renderPortfolio(s.portfolio || {});
+    renderFeeds(s.feeds || {});
+    renderStrategy(s.strategy_alive);
+    renderMarkets(s.markets || []);
+    renderTrades(s.recent_trades || []);
+    renderDecision(s.last_decision || {});
+  }
+
+  setInterval(() => $("time-pill").textContent = new Date().toLocaleTimeString(), 1000);
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      switch (m.type) {
+        case "init":      return applySnapshot(m.data);
+        case "portfolio": return renderPortfolio(m.data);
+        case "feeds":     return renderFeeds(m.data);
+        case "strategy":  return renderStrategy(m.data?.alive);
+        case "markets":   return renderMarkets(m.data);
+        case "trade":     return fetch("/api/trades").then(r=>r.json()).then(j=>renderTrades(j.trades));
+        case "decision":  return renderDecision(m.data);
+      }
+    };
+    ws.onclose = () => setTimeout(connect, 2000);
+  }
+  fetch("/api/state").then(r => r.json()).then(applySnapshot).then(connect);
+</script>
+</body>
+</html>
