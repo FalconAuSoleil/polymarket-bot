@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS trades (
     exit_price      REAL    NOT NULL DEFAULT 0.0,
     exit_reason     TEXT    NOT NULL DEFAULT '',
     resolved_at     REAL,
-    market_end_time REAL    NOT NULL DEFAULT 0
+    market_end_time REAL    NOT NULL DEFAULT 0,
+    real_outcome    TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS portfolio_snapshots (
@@ -90,6 +91,14 @@ class Database:
         await self._db.execute("PRAGMA synchronous=NORMAL")
         await self._db.executescript(_SCHEMA)
         await self._db.commit()
+        # Migration: add real_outcome column to existing DBs
+        try:
+            await self._db.execute(
+                "ALTER TABLE trades ADD COLUMN real_outcome TEXT NOT NULL DEFAULT ''"
+            )
+            await self._db.commit()
+        except Exception:
+            pass  # column already exists
 
     async def close(self) -> None:
         if self._db:
@@ -114,11 +123,20 @@ class Database:
         pnl: float,
         exit_price: float = 0.0,
         exit_reason: str = "",
+        real_outcome: str = "",
     ) -> None:
         await self._db.execute(
             "UPDATE trades SET outcome=?, pnl=?, exit_price=?, exit_reason=?, "
-            "resolved_at=? WHERE id=?",
-            (outcome, pnl, exit_price, exit_reason, time.time(), trade_id),
+            "resolved_at=?, real_outcome=? WHERE id=?",
+            (outcome, pnl, exit_price, exit_reason, time.time(), real_outcome, trade_id),
+        )
+        await self._db.commit()
+
+    async def update_real_outcome(self, trade_id: int, real_outcome: str) -> None:
+        """Met à jour le vrai résultat marché (up/down) pour un trade fermé tôt."""
+        await self._db.execute(
+            "UPDATE trades SET real_outcome=? WHERE id=?",
+            (real_outcome, trade_id),
         )
         await self._db.commit()
 

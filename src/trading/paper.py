@@ -41,6 +41,7 @@ class PaperTrader:
         self.portfolio = portfolio
         self.db = db
         self._pending: dict[int, dict] = {}   # trade_id -> resolution context
+        self._watch:   dict[int, dict] = {}   # trade_id -> info (closed early, attend expiry pour real_outcome)
 
     # ------------------------------------------------------------------
     async def restore_pending(self) -> None:
@@ -194,7 +195,10 @@ class PaperTrader:
             return None
         await self.db.resolve_trade(tid, outcome, pnl,
                                     exit_price=bid, exit_reason=decision.reason)
-        self._pending.pop(tid, None)
+        # Garde en _watch pour retrouver le vrai résultat marché à l'expiry
+        info = self._pending.pop(tid, None)
+        if info:
+            self._watch[tid] = info
         log.info("[Paper] SELL #%d | exit=%.4f | PnL=%+.2f | %s",
                  tid, bid, pnl, decision.reason)
         return pnl
@@ -207,6 +211,8 @@ class PaperTrader:
         """Resolve any expired trades against the Polymarket past-results API."""
         now = time.time()
         resolved: list[dict] = []
+
+        # Résolution normale : trades en attente d'expiry
         for tid, info in list(self._pending.items()):
             if now < info["end_time"] + RESOLUTION_DELAY_SEC:
                 continue
@@ -218,7 +224,8 @@ class PaperTrader:
             won = (info["side"] == "UP" and outcome == "up") or \
                   (info["side"] == "DOWN" and outcome == "down")
             res, pnl = self.portfolio.close_at_resolution(tid, won)
-            await self.db.resolve_trade(tid, res, pnl, exit_reason="expiry")
+            await self.db.resolve_trade(tid, res, pnl,
+                                        exit_reason="expiry", real_outcome=outcome)
             self._pending.pop(tid, None)
             resolved.append({
                 "trade_id": tid, "outcome": res, "pnl": pnl,
@@ -227,6 +234,20 @@ class PaperTrader:
             })
             log.info("[Paper] resolved #%d %s | PnL=%+.2f",
                      tid, res, pnl)
+
+        # Watch : trades fermés tôt — on enregistre quand même le résultat final
+        for tid, info in list(self._watch.items()):
+            if now < info["end_time"] + RESOLUTION_DELAY_SEC:
+                continue
+            outcome = await fetch_outcome(
+                info["slug"], info["start_time"], info["interval"]
+            )
+            if outcome not in ("up", "down"):
+                continue
+            await self.db.update_real_outcome(tid, outcome)
+            self._watch.pop(tid, None)
+            log.info("[Paper] real_outcome #%d (closed early) → %s", tid, outcome)
+
         return resolved
 
     @property

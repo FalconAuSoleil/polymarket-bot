@@ -104,8 +104,8 @@
       <table id="trades-table">
         <thead><tr>
           <th>#</th><th>when</th><th>asset</th><th>side</th>
-          <th class="num">entry</th><th class="num">size</th>
-          <th class="num">PnL</th><th>outcome</th><th>reason</th>
+          <th class="num">entry</th><th class="num">exit</th><th class="num">size</th>
+          <th class="num">PnL</th><th>outcome</th><th>réel</th><th>reason</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -185,6 +185,10 @@
       const cls = url ? "clickable" : "";
       const onclick = url ? `onclick="window.open('${url}','_blank')"` : "";
       const titleAttr = url ? `title="${t.slug} → ${url}"` : `title="${t.reason||''}"`;
+      const exitCell = t.exit_price ? fmt(t.exit_price, 4) : "—";
+      const realOutcome = t.real_outcome || "";
+      const realCls = realOutcome === "up" ? "up" : realOutcome === "down" ? "down" : "";
+      const realLabel = realOutcome ? realOutcome.toUpperCase() : "—";
       return `
         <tr class="${cls}" ${onclick} ${titleAttr}>
           <td>${t.id ?? ""}</td>
@@ -192,9 +196,11 @@
           <td>${t.asset || ""}</td>
           <td><span class="tag ${(t.side||'').toLowerCase()}">${t.side||""}</span></td>
           <td class="num">${fmt(t.entry_price, 4)}</td>
+          <td class="num">${exitCell}</td>
           <td class="num">$${fmt(t.size_usd)}</td>
           <td class="num ${pnlCls}">${fmt(t.pnl)}</td>
           <td><span class="tag ${t.outcome||'pending'}">${t.outcome||"pending"}</span></td>
+          <td>${realOutcome ? `<span class="tag ${realCls}">${realLabel}</span>` : "—"}</td>
           <td>${(t.reason||"").slice(0,40)}</td>
         </tr>`;
     }).join("");

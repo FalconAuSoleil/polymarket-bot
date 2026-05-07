@@ -280,6 +280,10 @@ async def main_loop(cfg: Config) -> None:
                         "limit_price": d.limit_price,
                         "reason": d.reason, "pnl": pnl,
                     })
+                    if pnl is not None:
+                        # Sell executé — recharge les trades depuis la DB
+                        await dash_state.refresh_from_db()
+                        await dash_state.push_portfolio(portfolio.stats())
 
             # Resolve expired markets
             resolved = await trader.check_resolutions(poly.fetch_outcome)

@@ -99,41 +99,43 @@ public:
         // logic. To approve a bet you would do:
 
         // A FAIRE: un tick_count qui permet de recalculer la volatilite que toutes les minutes
-
         const cp::MarketSnap* btc_15m = market_btc_15m(t);
         if (btc_15m)
         {
             const cp::PriceSnap* price_snap_btc_15m = get_price_snap(t, btc_15m);
-            LogMe::Logger logger = LogMe::Logger("log.txt");
-            logger.set_debug_level(LogMe::PARAMS);
-
+            if (!price_snap_btc_15m) return;
             std::pair<bool, bool> bump = big_bump(*price_snap_btc_15m, *btc_15m);
+            const cp::OpenPosition* position = get_position(t, *btc_15m);
         
-            if (bump.first && bump.second && !get_position(t, *btc_15m)) {
+            if (bump.first && bump.second && !position) {
                 cp::emit(cp::Buy{
                     .condition_id = btc_15m->condition_id,
                     .side         = get_side(*btc_15m),                 // or "DOWN"
-                    .limit_price  = 0.90,   // cap on fill
+                    .limit_price  = 0.85,   // cap on fill
                     .size_usd     = 1.0,
                     .reason       = "big bump time",
                 });
-            
                 // NOTE: Utiliser la volatilite que quand elle est diff de 0 (remplissage du buffer)
             }
-            // print
-            std::ostringstream s;
-            s << volatility(*price_snap_btc_15m);
-            std::string str = s.str();
-            logger.write(str);
+
+            if (position) {
+                if (reverse_limit(position, *btc_15m)) {
+                    double best_bid;
+                    if (position->side == "UP") {
+                        best_bid = btc_15m->best_bid_up;
+                    }
+                    else {
+                        best_bid = btc_15m->best_bid_down;
+                    }
+
+                    cp::emit(cp::Sell{
+                    .trade_id    = position->trade_id,
+                    .limit_price = best_bid * 0.98,  // 2% slip
+                    .reason      = "loosed ",
+                    });
+                }
+            }
         }
-        //
-        // To close a position early:
-        //
-        //     cp::emit(cp::Sell{
-        //         .trade_id    = pos.trade_id,
-        //         .limit_price = market.best_bid_up * 0.98,  // 2% slip
-        //         .reason      = "take profit",
-        //     });
     }
 
     void on_shutdown() override {
@@ -157,6 +159,45 @@ public:
         return btc_15m;
     }
 
+    void check_bet_or_unbet(const cp::MarketSnap* market) {
+        if (market) {
+            const cp::PriceSnap* price_snap_market = get_price_snap(t, market);
+            if (!price_snap_market) return;
+            std::pair<bool, bool> bump = big_bump(*price_snap_btc_15m, *market);
+            const cp::OpenPosition* position = get_position(t, *market);
+        
+            if (bump.first && bump.second && !position) {
+                cp::emit(cp::Buy{
+                    .condition_id = market->condition_id,
+                    .side         = get_side(*market),                 // or "DOWN"
+                    .limit_price  = 0.85,   // cap on fill
+                    .size_usd     = 1.0,
+                    .reason       = "big bump time",
+                });
+                // NOTE: Utiliser la volatilite que quand elle est diff de 0 (remplissage du buffer)
+            }
+
+            if (position) {
+                if (reverse_limit(position, *market)) {
+                    double best_bid;
+                    if (position->side == "UP") {
+                        best_bid = market->best_bid_up;
+                    }
+                    else {
+                        best_bid = market->best_bid_down;
+                    }
+
+                    cp::emit(cp::Sell{
+                    .trade_id    = position->trade_id,
+                    .limit_price = best_bid * 0.98,  // 2% slip
+                    .reason      = "loosed ",
+                    });
+                }
+            }
+        }
+    }
+
+
     const cp::PriceSnap* get_price_snap(const cp::Tick& t, const cp::MarketSnap* cible_market) {
         for (const cp::PriceSnap& price_snap : t.prices) {
             if (price_snap.asset == cible_market->asset) {
@@ -167,17 +208,27 @@ public:
     }
     
     std::string get_side(const cp::MarketSnap market) {
-        if (market.best_ask_up >= 50) {
+        if (market.best_ask_up >= 0.50) {
             return "UP";
         }
         return "DOWN";
     }
 
-    bool get_position(const cp::Tick& t, const cp::MarketSnap cible_market) {
+    const cp::OpenPosition* get_position(const cp::Tick& t, const cp::MarketSnap cible_market) {
         for (const cp::OpenPosition& pos : t.portfolio.open_positions) {
             if (pos.asset == cible_market.asset) {
-                return true;
+                return &pos;
             }
+        }
+        return nullptr;
+    }
+
+    bool reverse_limit(const cp::OpenPosition* p, const cp::MarketSnap market) {
+        if (p->side == "DOWN" && market.best_ask_up >= 0.50) {
+            return true;
+        }
+        if (p->side == "UP" && market.best_ask_down >= 0.50) {
+            return true;
         }
         return false;
     }
@@ -185,11 +236,13 @@ public:
     std::pair<bool, bool> big_bump(const cp::PriceSnap& price_snap, const cp::MarketSnap& market) {
         // True si y'a eu un enorne bump dans la derniere seconde
         auto hist = price_snap.history;
+        if (hist.size() < 2)
+            return {false, true};  // buffer pas encore rempli
         double Pnow = hist[hist.size() - 1].second;
         double Pprev = hist[hist.size() - 2].second;
 
         bool change_side = true;
-        if ((market.best_ask_up >= 50 && Pnow < Pprev) || (market.best_ask_down >= 50 && Pnow > Pprev)) {
+        if ((market.best_ask_up >= 0.50 && Pnow < Pprev) || (market.best_ask_down >= 0.50 && Pnow > Pprev)) {
             change_side = false;
         }
 
@@ -199,8 +252,14 @@ public:
         if (vol == 0) 
             return std::pair<bool, bool>{false, change_side};
 
-        if (var >= 2 * vol) // A FIX ABSOLUMENT CAR LE 2o EST HARCODE COMME un 2o
+        if (var >= 2.5 * vol) // A FIX ABSOLUMENT CAR LE 2o EST HARCODE COMME un 2o
+        {
+            LogMe::Logger log{"log.txt"};
+            log.set_debug_level(LogMe::Level::PARAMS);
+            log.write(std::to_string(vol));
+
             return std::pair<bool, bool>{true, change_side};
+        }
             
         return std::pair<bool, bool>{false, change_side};
     }
