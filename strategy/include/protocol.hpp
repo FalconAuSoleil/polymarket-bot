@@ -28,6 +28,10 @@ struct PriceSnap {
     double      chainlink     = 0.0;
     double      chainlink_ts  = 0.0;
     double      oracle_age_sec = 0.0;     // seconds since last on-chain update
+    double      binance_chainlink_spread_bps = 0.0;  // (binance-chainlink)/chainlink * 10000
+    // (timestamp, price) pairs over the last 60 minutes, sampled at 1Hz.
+    // Oldest first. Empty until the buffer fills.
+    std::vector<std::pair<double, double>> history;
 };
 
 struct MarketSnap {

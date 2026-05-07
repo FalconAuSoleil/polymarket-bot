@@ -33,6 +33,7 @@ from src.dashboard.app import app as dash_app, state as dash_state
 from src.feeds.binance import BinanceFeed
 from src.feeds.chainlink import ChainlinkFeed
 from src.feeds.polymarket import MarketInfo, OrderbookState, PolymarketFeed
+from src.feeds.price_history import PriceHistory
 from src.strategy.bridge import StrategyBridge
 from src.strategy.protocol import BuyDecision, SellDecision
 from src.trading.paper import PaperTrader
@@ -50,16 +51,26 @@ def _build_tick_payload(
     chainlink: dict[str, ChainlinkFeed],
     poly: PolymarketFeed,
     portfolio: Portfolio,
+    history: PriceHistory,
 ) -> dict[str, Any]:
     prices: dict[str, dict[str, Any]] = {}
     for asset, b in binance.items():
         c = chainlink.get(asset)
+        # Cross-source spread (arbitrage signal): live Binance vs. last
+        # on-chain Chainlink update. Polymarket resolves on Chainlink, so
+        # this is the predictive edge window.
+        cl_price = c.last_price if c else 0.0
+        spread_bps = 0.0
+        if cl_price > 0 and b.last_price > 0:
+            spread_bps = (b.last_price - cl_price) / cl_price * 10_000.0
         prices[asset] = {
             "binance": b.last_price,
             "binance_ts": b.last_timestamp,
-            "chainlink": c.last_price if c else 0.0,
+            "chainlink": cl_price,
             "chainlink_ts": c.last_oracle_ts if c else 0.0,
             "oracle_age_sec": c.oracle_age_sec if c else None,
+            "binance_chainlink_spread_bps": spread_bps,
+            "history": history.export(asset),
         }
 
     markets_payload: list[dict[str, Any]] = []
@@ -146,6 +157,10 @@ async def main_loop(cfg: Config) -> None:
     poly = PolymarketFeed(cfg.asset_intervals, ASSET_PREFIX)
     feed_tasks.append(asyncio.create_task(poly.start()))
 
+    # 60-min @ 1Hz rolling Binance price buffer (exposed to C++ each tick)
+    history = PriceHistory(binance)
+    await history.start()
+
     # ── Trader
     if cfg.mode == "live":
         trader = LiveTrader(portfolio, db, cfg.polymarket)
@@ -198,7 +213,7 @@ async def main_loop(cfg: Config) -> None:
     try:
         while not stop_event.is_set():
             t0 = time.time()
-            payload = _build_tick_payload(binance, chainlink, poly, portfolio)
+            payload = _build_tick_payload(binance, chainlink, poly, portfolio, history)
 
             # Update feed status pills
             await dash_state.push_feeds({
@@ -239,6 +254,23 @@ async def main_loop(cfg: Config) -> None:
                             "size_usd": d.size_usd, "reason": d.reason,
                             "slug": market.slug,
                         })
+                        # Surface the pending trade in the dashboard
+                        # immediately (otherwise it only appears once
+                        # the market resolves).
+                        entry = (ob.best_ask_up if d.side == "UP"
+                                 else ob.best_ask_down)
+                        await dash_state.push_trade({
+                            "id": tid,
+                            "timestamp": time.time(),
+                            "asset": market.asset,
+                            "slug": market.slug,
+                            "side": d.side,
+                            "entry_price": entry,
+                            "size_usd": d.size_usd,
+                            "pnl": None,
+                            "outcome": "pending",
+                            "reason": d.reason,
+                        })
                 elif isinstance(d, SellDecision):
                     pos = portfolio.open_positions.get(d.trade_id)
                     ob = poly.orderbooks.get(pos.market_id) if pos else None
@@ -272,6 +304,7 @@ async def main_loop(cfg: Config) -> None:
         for asset, c in chainlink.items():
             await c.stop()
         await poly.stop()
+        await history.stop()
         for t in feed_tasks:
             t.cancel()
         server.should_exit = True

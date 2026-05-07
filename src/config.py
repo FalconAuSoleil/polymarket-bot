@@ -103,6 +103,29 @@ class Config:
     log_level: str
 
 
+def _resolve_binary(path: Path) -> Path:
+    """Find the strategy binary across single-config (Make/Ninja) and
+    multi-config (MSVC/Xcode) CMake layouts.
+
+    Tries, in order: the literal path, the same with `.exe`, and the
+    common multi-config subdirs (`Release/`, `RelWithDebInfo/`, `Debug/`)
+    each with and without `.exe`. Returns the first match, or the original
+    path unchanged if nothing exists yet (so the error message at startup
+    is still informative).
+    """
+    if path.exists():
+        return path
+    parent, stem = path.parent, path.stem
+    candidates: list[Path] = [path.with_suffix(".exe")]
+    for sub in ("Release", "RelWithDebInfo", "Debug"):
+        candidates.append(parent / sub / stem)
+        candidates.append(parent / sub / f"{stem}.exe")
+    for c in candidates:
+        if c.exists():
+            return c
+    return path
+
+
 def load_config() -> Config:
     assets = _env_list("ASSETS", "BTC")
     if not assets:
@@ -120,6 +143,7 @@ def load_config() -> Config:
     bin_path = Path(_env("STRATEGY_BIN", "strategy/build/cryptopoly_strategy"))
     if not bin_path.is_absolute():
         bin_path = REPO_ROOT / bin_path
+    bin_path = _resolve_binary(bin_path)
 
     db_path = Path(_env("DB_PATH", "data/cryptopoly.db"))
     if not db_path.is_absolute():

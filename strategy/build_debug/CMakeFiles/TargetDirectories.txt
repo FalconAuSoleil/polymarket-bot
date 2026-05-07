@@ -1,0 +1,4 @@
+C:/Users/virgi/cryptopoly-bot/strategy/build_debug/CMakeFiles/cryptopoly_strategy.dir
+C:/Users/virgi/cryptopoly-bot/strategy/build_debug/CMakeFiles/ALL_BUILD.dir
+C:/Users/virgi/cryptopoly-bot/strategy/build_debug/CMakeFiles/ZERO_CHECK.dir
+C:/Users/virgi/cryptopoly-bot/strategy/build_debug/_deps/nlohmann_json-build/CMakeFiles/ALL_BUILD.dir

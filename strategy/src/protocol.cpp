@@ -23,6 +23,21 @@ PriceSnap parse_price(const std::string& asset, const json& j) {
         try { p.oracle_age_sec = j.at("oracle_age_sec").get<double>(); }
         catch (...) {}
     }
+    p.binance_chainlink_spread_bps =
+        jget<double>(j, "binance_chainlink_spread_bps", 0.0);
+    if (j.contains("history") && j.at("history").is_array()) {
+        const auto& arr = j.at("history");
+        p.history.reserve(arr.size());
+        for (const auto& e : arr) {
+            if (e.is_array() && e.size() == 2) {
+                try {
+                    p.history.emplace_back(
+                        e.at(0).get<double>(),
+                        e.at(1).get<double>());
+                } catch (...) {}
+            }
+        }
+    }
     return p;
 }
 

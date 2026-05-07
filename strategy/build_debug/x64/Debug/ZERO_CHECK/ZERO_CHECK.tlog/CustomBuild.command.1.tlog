@@ -1,0 +1,10 @@
+^C:\USERS\VIRGI\CRYPTOPOLY-BOT\STRATEGY\BUILD_DEBUG\CMAKEFILES\8C70777E84EA25132CA24EB138DEDCE6\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SC:/Users/virgi/cryptopoly-bot/strategy -BC:/Users/virgi/cryptopoly-bot/strategy/build_debug --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file C:/Users/virgi/cryptopoly-bot/strategy/build_debug/cryptopoly_strategy.slnx
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

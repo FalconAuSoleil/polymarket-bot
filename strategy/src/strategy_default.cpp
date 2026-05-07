@@ -24,6 +24,11 @@
 #include <iostream>
 #include <sstream>
 #include <unordered_map>
+#include <iostream>
+#include <sstream>
+#include <cmath>
+
+#include "logger.hpp"
 
 namespace {
 
@@ -92,14 +97,35 @@ public:
 
         // Decision: never bet, never sell. This is where YOU plug in your
         // logic. To approve a bet you would do:
-        //
-        //     cp::emit(cp::Buy{
-        //         .condition_id = market.condition_id,
-        //         .side         = "UP",                 // or "DOWN"
-        //         .limit_price  = market.best_ask_up,   // cap on fill
-        //         .size_usd     = 5.0,
-        //         .reason       = "edge=0.07 momentum",
-        //     });
+
+        // A FAIRE: un tick_count qui permet de recalculer la volatilite que toutes les minutes
+
+        const cp::MarketSnap* btc_15m = market_btc_15m(t);
+        if (btc_15m)
+        {
+            const cp::PriceSnap* price_snap_btc_15m = get_price_snap(t, btc_15m);
+            LogMe::Logger logger = LogMe::Logger("log.txt");
+            logger.set_debug_level(LogMe::PARAMS);
+
+            std::pair<bool, bool> bump = big_bump(*price_snap_btc_15m, *btc_15m);
+        
+            if (bump.first && bump.second && !get_position(t, *btc_15m)) {
+                cp::emit(cp::Buy{
+                    .condition_id = btc_15m->condition_id,
+                    .side         = get_side(*btc_15m),                 // or "DOWN"
+                    .limit_price  = 0.90,   // cap on fill
+                    .size_usd     = 1.0,
+                    .reason       = "big bump time",
+                });
+            
+                // NOTE: Utiliser la volatilite que quand elle est diff de 0 (remplissage du buffer)
+            }
+            // print
+            std::ostringstream s;
+            s << volatility(*price_snap_btc_15m);
+            std::string str = s.str();
+            logger.write(str);
+        }
         //
         // To close a position early:
         //
@@ -113,6 +139,97 @@ public:
     void on_shutdown() override {
         std::cerr << "[strategy] shutting down after "
                   << tick_count_ << " ticks\n";
+    }
+
+    const cp::MarketSnap* market_btc_15m(const cp::Tick& t) {
+        // Donne le marche 5m actuelle
+        const cp::MarketSnap* btc_15m = nullptr;
+        for (const auto& market : t.markets) {
+            if (market.asset != "BTC")            continue;
+            if (market.interval_sec != 900)       continue;
+            if (!market.accepting_orders)         continue;
+            if (market.best_ask_up <= 0.0)        continue;
+            if (!btc_15m ||
+                market.time_remaining_sec < btc_15m->time_remaining_sec) {
+                btc_15m = &market;
+            }
+        }
+        return btc_15m;
+    }
+
+    const cp::PriceSnap* get_price_snap(const cp::Tick& t, const cp::MarketSnap* cible_market) {
+        for (const cp::PriceSnap& price_snap : t.prices) {
+            if (price_snap.asset == cible_market->asset) {
+                return &price_snap;
+            }
+        }
+        return nullptr;
+    }
+    
+    std::string get_side(const cp::MarketSnap market) {
+        if (market.best_ask_up >= 50) {
+            return "UP";
+        }
+        return "DOWN";
+    }
+
+    bool get_position(const cp::Tick& t, const cp::MarketSnap cible_market) {
+        for (const cp::OpenPosition& pos : t.portfolio.open_positions) {
+            if (pos.asset == cible_market.asset) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::pair<bool, bool> big_bump(const cp::PriceSnap& price_snap, const cp::MarketSnap& market) {
+        // True si y'a eu un enorne bump dans la derniere seconde
+        auto hist = price_snap.history;
+        double Pnow = hist[hist.size() - 1].second;
+        double Pprev = hist[hist.size() - 2].second;
+
+        bool change_side = true;
+        if ((market.best_ask_up >= 50 && Pnow < Pprev) || (market.best_ask_down >= 50 && Pnow > Pprev)) {
+            change_side = false;
+        }
+
+        double var = std::abs(std::log(Pnow/Pprev));
+
+        double vol = volatility(price_snap);
+        if (vol == 0) 
+            return std::pair<bool, bool>{false, change_side};
+
+        if (var >= 2 * vol) // A FIX ABSOLUMENT CAR LE 2o EST HARCODE COMME un 2o
+            return std::pair<bool, bool>{true, change_side};
+            
+        return std::pair<bool, bool>{false, change_side};
+    }
+
+    double volatility(const cp::PriceSnap& price_snap) {
+        // Renvoie la volatilite en second (o_sec) des 60 derniers min
+        // A FAIRE: Garman-Klass pour avoir le meilleur stride
+        const size_t stride = 30;    // 1 sample tous les 10s → réduit le bruit 
+
+        // Calcul des rendements
+        std::vector<double> r;
+
+        for (size_t i = stride; i < price_snap.history.size(); i += stride) {
+            double p1 = price_snap.history[i].second;
+            double p0 = price_snap.history[i - stride].second;
+            if (p0 > 0) 
+                r.emplace_back(std::log(p1 / p0));
+        }
+        if (r.size() < 2)
+            return 0; // ATTENTION: Ca peut etre dangereux
+        // Calcul de l'écart-type des rendements
+        double v = 0;
+        for (double ri : r) {
+            v += ri * ri; // suppr de la moyenne
+        }
+        v = v / (r.size() - 1);
+        double o_sec = std::sqrt(v) / std::sqrt(stride);
+
+        return o_sec;
     }
 
 private:

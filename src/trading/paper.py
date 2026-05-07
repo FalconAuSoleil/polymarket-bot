@@ -19,6 +19,23 @@ log = setup_logger("trading.paper")
 RESOLUTION_DELAY_SEC = 30
 
 
+def _parse_slug(slug: str) -> tuple[float, int]:
+    """Extract (start_time_epoch, interval_sec) from an Up/Down slug like
+    "btc-updown-15m-1777965300". Returns (0.0, 0) on failure."""
+    if not slug:
+        return 0.0, 0
+    parts = slug.rsplit("-", 2)
+    if len(parts) < 3:
+        return 0.0, 0
+    label, ts_str = parts[-2], parts[-1]
+    interval = 300 if label == "5m" else 900 if label == "15m" else 0
+    try:
+        start_time = float(ts_str)
+    except ValueError:
+        return 0.0, 0
+    return start_time, interval
+
+
 class PaperTrader:
     def __init__(self, portfolio: Portfolio, db: Database):
         self.portfolio = portfolio
@@ -36,12 +53,21 @@ class PaperTrader:
             size = float(row.get("size_usd") or 0.0)
             shares = size / entry if entry > 0 else 0.0
             end_t = float(row.get("market_end_time") or 0.0)
+            slug = row.get("slug", "")
+            # Recover the real market start_time / interval from the slug.
+            # The previous heuristic (end_t - (end_t - buy_ts) = buy_ts) was
+            # wrong and broke fetch_outcome for restored trades.
+            start_t, interval = _parse_slug(slug)
+            if interval == 0:
+                interval = int(round(end_t - row["timestamp"])) or 300
+            if start_t == 0.0:
+                start_t = end_t - interval
             self._pending[tid] = {
                 "asset": row.get("asset", ""),
-                "slug": row.get("slug", ""),
+                "slug": slug,
                 "side": row.get("side", "UP"),
-                "interval": int(round(end_t - row["timestamp"])) or 300,
-                "start_time": end_t - (int(round(end_t - row["timestamp"])) or 300),
+                "interval": interval,
+                "start_time": start_t,
                 "end_time": end_t,
             }
             self.portfolio.open_positions[tid] = Position(

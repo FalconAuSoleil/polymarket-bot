@@ -13,9 +13,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Optional
+
+
+def _clean(obj: Any) -> Any:
+    """Strip JSON-incompatible floats (NaN, +/-Inf) recursively. They become
+    null. nlohmann/json on the C++ side rejects the non-standard `Infinity`
+    literal that python's json module would otherwise emit."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    return obj
 
 from src.strategy.protocol import (
     BuyDecision,
@@ -144,7 +158,10 @@ class StrategyBridge:
     async def _send(self, obj: dict[str, Any]) -> None:
         if not self._proc or not self._proc.stdin:
             raise RuntimeError("strategy stdin not open")
-        line = (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
+        # `allow_nan=False` would raise; we want to silently clean instead.
+        # nlohmann/json rejects the non-standard `Infinity` / `NaN` literals
+        # that python's json module emits by default, so we pre-sanitise.
+        line = (json.dumps(_clean(obj), separators=(",", ":")) + "\n").encode("utf-8")
         self._proc.stdin.write(line)
         await self._proc.stdin.drain()
 
